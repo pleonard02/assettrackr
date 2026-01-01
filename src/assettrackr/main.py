@@ -3,6 +3,14 @@ from .db import init_db, add_asset, list_assets, assign_asset, update_status, ge
 def pretty_status(status: str) -> str:
     return status.replace("_", " ").title()
 
+def status_notification_line(status: str) -> str:
+    if status == "ready_for_pickup":
+        return "Your device is ready for pickup."
+    elif status == "in_stock":
+        return "Your device has been returned to inventory."
+    else:
+        return f"Your device status is now '{pretty_status(status)}'."
+
 def handle_add_asset():
     asset_tag = input("What is the model of the asset?").strip().upper()
     name = input("What is the make of the asset?").strip()
@@ -82,14 +90,14 @@ def handle_update_status():
         ).strip().lower()
 
         if choice == "y":
-            print("\n--- Notification Message ---")
             print(
                 f"Hi {assigned_to},\n\n"
-                f"Your device ({asset_tag} - {name}) is now marked as '{pretty_status(status)}'.\n"
+                f"{status_notification_line(status)}\n"
+                f"Device: {asset_tag} - {name}\n"
                 f"Location: {location or 'IT Department'}.\n\n"
                 f"- IT Support\n"
             )
-
+            
 def handle_generate_report():
     print("TODO: generate report")
 def print_menu():
