@@ -1,4 +1,11 @@
-from .db import init_db, add_asset, list_assets, assign_asset, update_status, get_asset
+from .db import init_db
+from .assets import (
+                     add_asset, 
+                     list_assets, 
+                     assign_asset, 
+                     update_status, 
+                     get_asset,
+                     )
 
 def pretty_status(status: str) -> str:
     return status.replace("_", " ").title()
@@ -41,8 +48,11 @@ def handle_assign_asset():
     assigned_to = input("Who is this asset assigned to? ").strip()
     location = input("Where is this asset located? ").strip()
 
-    assign_asset(asset_tag, assigned_to, location)
-    print("Asset successfully assigned")
+    updated_rows = assign_asset(asset_tag, assigned_to, location)
+    if updated_rows == 0:
+        print(f"Asset {asset_tag} not found.")
+        return
+    print(f"Asset '{asset_tag}' successfully assigned to {assigned_to}.")
 
 def handle_update_status():
     asset_tag = input("Enter asset tag: ").strip().upper()
@@ -56,18 +66,17 @@ def handle_update_status():
 
     choice = input("Select status: ").strip()
 
-    if choice == "1":
-        status = "in_stock"
-    elif choice == "2":
-        status = "assigned"
-    elif choice == "3":
-        status = "repair"
-    elif choice == "4":
-        status = "retired"
-    elif choice == "5":
-        status = "ready_for_pickup"
-    else:
-        print("Invalid status choice")
+    STATUS_MAP = {
+        "1": "in_stock",
+        "2": "assigned",
+        "3": "repair",
+        "4": "retired",
+        "5": "ready_for_pickup"
+    }
+
+    status = STATUS_MAP.get(choice)
+    if not status:
+        print("Invalid status choice.")
         return
 
     row = get_asset(asset_tag)
@@ -81,7 +90,12 @@ def handle_update_status():
         print(f"{asset_tag} is already marked as {pretty_status(status)}.")
         return
 
-    update_status(asset_tag, status)
+    updated_rows = update_status(asset_tag, status)
+
+    if updated_rows == 0:
+        print("Asset tag not found")
+        return
+
     print(f"Status for {asset_tag} updated to {pretty_status(status)}.")
 
     if assigned_to and status in ("ready_for_pickup", "in_stock"):
