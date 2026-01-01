@@ -128,7 +128,7 @@ def handle_generate_report():
     print(f"Name: {name}")
     print(f"Category: {category}")
     print(f"Status: {pretty_status(status)}")
-    print(f"Assigned to: {assigned_to or 'Unassigned'}")
+    print(f"Assigned To: {assigned_to or 'Unassigned'}")
     print(f"Location: {location or 'N/A'}")
 
     repairs = list_repairs_with_cost(asset_tag)
