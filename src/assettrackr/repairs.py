@@ -81,3 +81,24 @@ def list_repairs(asset_tag: str):
     rows = cursor.fetchall()
     conn.close()
     return rows
+
+def list_repairs_with_cost(asset_tag: str):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute('''
+        SELECT
+            repair_type,
+            cause_category,
+            summary,
+            cost,
+            performed_at
+        FROM repairs
+        WHERE asset_tag = ?
+        ORDER BY performed_at DESC
+        ''', (asset_tag,),
+    )
+
+    rows = cursor.fetchall()
+    conn.close()
+    return rows

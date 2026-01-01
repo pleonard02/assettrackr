@@ -6,7 +6,7 @@ from .assets import (
                      update_status, 
                      get_asset,
                      )
-from .repairs import add_repair
+from .repairs import add_repair, list_repairs_with_cost
 
 def pretty_status(status: str) -> str:
     return status.replace("_", " ").title()
@@ -114,7 +114,44 @@ def handle_update_status():
             )
             
 def handle_generate_report():
-    print("TODO: generate report")
+    asset_tag = input("Enter asset tag: ").strip().upper()
+
+    asset = get_asset(asset_tag)
+    if asset is None: 
+        print(f"Asset {asset_tag} not found.")
+        return
+    
+    asset_tag, name, category, status, assigned_to, location = asset
+
+    print("\n=== Asset Report ===")
+    print(f"Asset Tag: {asset_tag}")
+    print(f"Name: {name}")
+    print(f"Category: {category}")
+    print(f"Status: {pretty_status(status)}")
+    print(f"Assigned to: {assigned_to or 'Unassigned'}")
+    print(f"Location: {location or 'N/A'}")
+
+    repairs = list_repairs_with_cost(asset_tag)
+
+    if not repairs: 
+        print("\nNo repair history found.")
+        return
+    
+    print("\n---Repair History ---")
+    total_cost = 0.0
+
+    for rtype, cause, summary, cost, performed_at in repairs: 
+        print(
+            f"- [{performed_at}] {rtype.upper()} | "
+            f"{cause or 'unspecified'} | "
+            f"{summary} | "
+            f"Cost: ${cost or 0.0}"
+        )
+
+        if cost:
+            total_cost += cost
+
+        print(f"\nTotal Repair Cost: ${total_cost:.2f}")
 
 def handle_log_repair(): 
     asset_tag = input("Enter asset tag: ").strip().upper()
