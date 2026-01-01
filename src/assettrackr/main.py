@@ -6,6 +6,7 @@ from .assets import (
                      update_status, 
                      get_asset,
                      )
+from .repairs import add_repair
 
 def pretty_status(status: str) -> str:
     return status.replace("_", " ").title()
@@ -114,6 +115,87 @@ def handle_update_status():
             
 def handle_generate_report():
     print("TODO: generate report")
+
+def handle_log_repair(): 
+    asset_tag = input("Enter asset tag: ").strip().upper()
+
+    asset = get_asset(asset_tag)
+
+    if asset is None:
+        print(f"Asset {asset_tag} not found.")
+        return
+    
+    name = asset["name"] if "name" in asset.keys() else asset[1]
+
+    print(f"Logging repair for {asset_tag} - {name}")
+
+    print("Repair type: ")
+    print("1) Hardware")
+    print("2) Software")
+    print("3) Damage")
+    print("4) Maintenance")
+    rtype_choice = input("Select type: ").strip()
+
+    REPAIR_TYPE_MAP = {
+        "1": "hardware",
+        "2":  "software",
+        "3": "damage",
+        "4": "maintenance",
+    }
+
+    repair_type = REPAIR_TYPE_MAP.get(rtype_choice)
+    if not repair_type: 
+        print("invalid repair type.")
+        return
+    
+    summary = input("Summary (required): ").strip()
+    if not summary:
+        print("Summary is required.")
+        return
+    
+    print("Category cause (optional): ")
+    print("1) Normal wear.")
+    print("2) Accidental damage.")
+    print("3) Policy violation")
+    print("4) Unknown")
+    cause_choice = input("Select cause (or press Enter to skip): ").strip()
+
+    CAUSE_MAP = {
+        "1": "normal_wear",
+        "2": "accidental_damage",
+        "3": "policy_violation",
+        "4": "unknown",
+    }
+
+    cause_category = CAUSE_MAP.get(cause_choice) if cause_choice else None
+
+    parts_replaced = input("Parts replaced(optional): ").strip()
+    part_condition = input("Part condition (new/refurbished/used/warranty) (optional)").strip()
+    vendor = input("Vendor (optional): ").strip() or None
+    ticket_id = input("Ticket ID (optional): ").strip() or None
+    performed_by = input("Performed by (optional): ").strip() or None
+
+    cost_raw = input("Cost (optional): ")
+    cost = float(cost_raw) if cost_raw else None
+
+    notes = input("Notes (optional)").strip() or None
+
+    repair_id = add_repair(
+        asset_tag=asset_tag,
+        repair_type=repair_type,
+        summary=summary,
+        cause_category=cause_category,
+        parts_replaced=parts_replaced,
+        part_condition=part_condition,
+        vendor=vendor,
+        ticket_id=ticket_id,
+        performed_by=performed_by,
+        cost=cost,
+        notes=notes,
+    )
+    
+    print(f"Repair logged (ID: {repair_id}) for {asset_tag}.")
+
 def print_menu():
     print("=== AssetTrackr ===")
     print("1) Add Asset")
@@ -121,6 +203,7 @@ def print_menu():
     print("3) Assign Assets")
     print("4) Update Status")
     print("5) Generate Report")
+    print("6) Log Repair")
     print("0) Exit")
 
 def main():
@@ -139,6 +222,8 @@ def main():
             handle_update_status()
         elif choice == "5":
             handle_generate_report()
+        elif choice == "6":
+            handle_log_repair()
         elif choice == "0":
             print("Goodbye")
             break

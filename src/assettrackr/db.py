@@ -40,7 +40,7 @@ def init_db():
                    performed_by TEXT,
                    cost REAL,
                    notes TEXT,
-                   performed_at TEXT NOT NULL DEFAULT(daytime('now'))
+                   performed_at TEXT NOT NULL DEFAULT(datetime('now'))
                    )
                 ''')
     conn.commit()
