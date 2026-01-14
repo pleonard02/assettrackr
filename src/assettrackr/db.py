@@ -1,22 +1,24 @@
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parents[2] / "assettrackr.db"
+DB_PATH = Path(__file__).resolve().parents[2]/"assettrackr.db"
 
 def get_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
 def init_db() -> None:
     conn = get_connection()
-    cursor = conn.cursor()
+    cur = conn.cursor()
 
     # Assets
-    cursor.execute("""
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS assets (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             asset_tag TEXT UNIQUE NOT NULL,
+            serial_number TEXT UNIQUE,
             name TEXT NOT NULL,
             category TEXT,
             status TEXT NOT NULL DEFAULT 'in_stock',
@@ -28,7 +30,7 @@ def init_db() -> None:
     """)
 
     # Repairs
-    cursor.execute("""
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS repairs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             asset_tag TEXT NOT NULL,
@@ -48,7 +50,7 @@ def init_db() -> None:
     """)
 
     # Employees
-    cursor.execute("""
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS employees (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             employee_id TEXT UNIQUE NOT NULL,
@@ -56,6 +58,51 @@ def init_db() -> None:
             department TEXT,
             employment_status TEXT NOT NULL DEFAULT 'active',
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+    """)
+
+    # Technicians (must come before tickets if tickets references technicians)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS technicians (
+            tech_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'technician',
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+    """)
+
+    # Tickets
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS tickets (
+            ticket_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            description TEXT,
+            priority TEXT NOT NULL DEFAULT 'medium',
+            status TEXT NOT NULL DEFAULT 'open',
+            asset_tag TEXT,
+            created_by TEXT,
+            assigned_tech_id TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (asset_tag) REFERENCES assets(asset_tag),
+            FOREIGN KEY (assigned_tech_id) REFERENCES technicians(tech_id)
+        );
+    """)
+
+    # Audit / Security Events
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS security_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'info',
+            actor TEXT NOT NULL DEFAULT 'system',
+            employee_id TEXT,
+            ticket_id INTEGER,
+            details TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (ticket_id) REFERENCES tickets(ticket_id)
         );
     """)
 

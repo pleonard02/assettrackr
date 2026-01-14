@@ -1,12 +1,16 @@
 from .db import init_db
-from .assets import add_asset, list_assets, assign_asset, update_status, get_asset
+from .assets import add_asset, list_assets, assign_asset, update_status, get_asset, get_assets_assigned_to_employee
 from .employees import add_employee, get_employee, set_employment_status, list_employees
 from .repairs import list_repairs_with_cost, add_repair
-
+from .tickets import create_ticket, list_tickets, assign_ticket, update_ticket_status, get_ticket, has_open_offboarding_ticket
+from .technicians import add_technician, list_technicians, get_technician
+from .audit import log_security_event, has_security_event, list_security_events
 
 def pretty_status(status: str) -> str:
     return status.replace("_", " ").title()
 
+def compute_offboarding_severity(assets) -> str:
+    return "critical" if assets else "high"
 
 def status_notification_line(status: str) -> str:
     if status == "ready_for_pickup":
@@ -15,18 +19,48 @@ def status_notification_line(status: str) -> str:
         return "Your device has been returned to inventory."
     return f"Your device status is now '{pretty_status(status)}'."
 
-
 def handle_add_asset():
     asset_tag = input("Asset tag (e.g., LT-1001): ").strip().upper()
     name = input("Device name/model (e.g., Dell Latitude 5420): ").strip()
     category = input("Category (optional, e.g., Laptop): ").strip() or None
 
-    new_id = add_asset(asset_tag, name, category)
-    if new_id == 0:
-        print(f"Asset {asset_tag} already exists (ignored).")
-    else:
-        print(f"Asset added: {asset_tag} ({name})")
+    serial_raw = input("Serial number (optional): ").strip()
+    serial_number = serial_raw.upper() if serial_raw else None
 
+    print("Choose status (default: In Stock):")
+    print("1) In Stock (ready/available)")
+    print("2) Needs Setup / Imaging")
+    print("3) In Repair")
+    print("4) Retired")
+    choice = input("Select status (press Enter for default): ").strip()
+
+    STATUS_MAP = {
+        "1": "in_stock",
+        "2": "needs_setup",
+        "3": "repair",
+        "4": "retired",
+        "": None,  # let DB default apply via COALESCE in assets.py
+    }
+
+    status = STATUS_MAP.get(choice)
+    if choice and status is None:
+        print("Invalid status choice.")
+        return
+
+    location = input("Location (optional, e.g., IT Closet Shelf A): ").strip() or None
+
+    while True:
+        try:
+            new_id = add_asset(asset_tag, serial_number, name, category, status, location)
+            if new_id:
+                print(f"✅ Asset added: {asset_tag} ({name})")
+            else:
+                print(f"⚠️ Asset {asset_tag} already exists (ignored).")
+            return
+        except ValueError as e:
+            print(f"❌ {e}")
+            serial_raw = input("Please enter the serial number: ").strip()
+            serial_number = serial_raw.upper() if serial_raw else None
 
 def handle_list_assets():
     rows = list_assets()
@@ -34,19 +68,17 @@ def handle_list_assets():
         print("No assets found.")
         return
 
-    print("ASSET_TAG | NAME | CATEGORY | STATUS | ASSIGNED_TO | EMPLOYEE_ID | LOCATION | CREATED_AT")
+    print("ASSET_TAG | SERIAL | NAME | CATEGORY | STATUS | ASSIGNED_TO | EMPLOYEE_ID | LOCATION | CREATED_AT")
     for r in rows:
         print(
-            f"{r['asset_tag']} | {r['name']} | {r['category'] or '(none)'} | {r['status']} | "
+            f"{r['asset_tag']} | {r['serial_number'] or '(none)'} | {r['name']} | {r['category'] or '(none)'} | {r['status']} | "
             f"{r['assigned_to'] or '(unassigned)'} | {r['assigned_employee_id'] or '(none)'} | "
             f"{r['location'] or '(none)'} | {r['created_at']}"
         )
 
-
 def handle_assign_asset():
     asset_tag = input("Enter asset tag: ").strip().upper()
     employee_id = input("Employee ID (e.g., E-012345): ").strip().upper()
-    location = input("Where is this asset located? ").strip()
 
     emp = get_employee(employee_id)
     if emp is None:
@@ -59,6 +91,22 @@ def handle_assign_asset():
             f"(status: {emp['employment_status']})."
         )
         return
+
+    asset = get_asset(asset_tag)
+    if asset is None: 
+        print(f"Asset {asset_tag} not found.")
+        return
+
+    if asset["status"] != "in_stock":
+        print(
+            f"Cannot assign {asset_tag}. Current status is {pretty_status(asset['status'])}. "
+            "Set status to In Stock before assigning."
+        )
+        return
+
+    location_input = input("Where is this asset located? (press Enter to keep current): ").strip()
+    current_location = asset["location"]
+    location = location_input if location_input else current_location
 
     updated_rows = assign_asset(asset_tag, emp["employee_id"], emp["name"], location)
     if updated_rows == 0:
@@ -321,10 +369,258 @@ def handle_employees_menu():
             updated = set_employment_status(employee_id, new_status)
             if updated == 0:
                 print("No changes made.")
-            else:
-                print(f"Status updated for {employee_id} -> {new_status}.")
+                continue
+
+            print(f"Status updated for {employee_id} -> {new_status}.")
+
+            # Offboarding workflow (idempotent)
+            if new_status == "terminated":
+                EVENT_TYPE = "employee_terminated_asset_recovery_required"
+
+                already_ticketed = has_open_offboarding_ticket(employee_id)
+                already_logged = has_security_event(employee_id, EVENT_TYPE)
+
+                if already_ticketed or already_logged:
+                    print("⚠️ Offboarding already processed (ticket/log exists).")
+                    continue
+
+                assets = get_assets_assigned_to_employee(employee_id)
+
+                print("\n🚨 IT OFFBOARDING ALERT 🚨")
+                print(f"Employee: {emp['name']} ({employee_id})")
+
+                if not assets:
+                    print("No assets assigned.")
+                    asset_lines = "No assets assigned."
+                else:
+                    print("Assets requiring retrieval:")
+                    lines = []
+                for a in assets:
+                    serial = a["serial_number"] if "serial_number" in a.keys() else None
+
+                    line = (
+                        f"- {a['asset_tag']} | {a['name']} | "
+                        f"Serial: {serial or 'N/A'} | "
+                        f"Status: {pretty_status(a['status'])} | "
+                        f"Location: {a['location'] or 'Unknown'}"
+                    )
+                    print(line)
+                    lines.append(line)
+
+                    asset_lines = "\n".join(lines)
+
+                print("\nAction required: recover all listed assets.\n")
+
+                ticket_title = f"Recover assets for terminated employee {emp['name']} ({employee_id})"
+                ticket_desc = "Auto-generated offboarding recovery task.\n\n" + asset_lines
+
+                ticket_id = create_ticket(ticket_title, ticket_desc, "high", None, "system")
+                print(f"✅ Auto-created ticket (ID: {ticket_id}) for asset recovery.")
+
+                severity = compute_offboarding_severity(assets)
+
+                log_security_event(
+                    event_type= EVENT_TYPE,
+                    actor = "system",
+                    employee_id=employee_id,
+                    severity= severity,
+                    ticket_id=ticket_id,
+                    details=f"{ticket_title}\nTicket ID: {ticket_id}\n{asset_lines}",
+                )
 
         elif echoice == "0":
+            return
+        else:
+            print("Invalid choice.")
+
+def handle_add_technician():
+    tech_id = input("Tech ID (e.g., T-0001): ").strip().upper()
+    name = input("Name: ").strip()
+    email = input("Email: ").strip().lower()
+    role = input("Role (default technician): ").strip().lower() or "technician"
+
+    created = add_technician(tech_id, name, email, role)
+    if created: 
+        print(f"✅ Technician added: {tech_id} ({name})")
+    else: 
+        print(f"⚠️ Technician {tech_id} already exists (ignored).")
+
+def handle_list_technicians():
+    rows = list_technicians()
+
+    if not rows: 
+        print("No technicians found.")
+        return
+    print("TECH_ID | NAME | EMAIL | ROLE | ACTIVE")
+    for r in rows: 
+        print(f"{r['tech_id']} | {r['name']} | {r['email']} | {r['role']} | {r['active']}")
+
+def handle_create_ticket():
+    title = input("Ticket title (required): ").strip()
+    if not title:
+        print("Title is required.")
+        return
+    
+    description = input("Description (optional): ").strip() or None
+    priority = input("Priority (low/medium/high/critical) [default medium]: ").strip().lower() or "medium"
+    asset_tag = input("Asset tag (optional, e.g., LT-1001): ").strip().upper() or None
+    created_by = input("Created by (optional): ").strip() or None
+
+    try: 
+        ticket_id = create_ticket(title, description, priority, asset_tag, created_by)
+        print(f"✅ Ticket created (ID: {ticket_id})")
+    except ValueError as e: 
+        print(f"❌ {e}")
+
+def handle_list_tickets(): 
+    rows = list_tickets()
+    if not rows: 
+        print("No tickets found.")
+        return
+    
+    print("ID | PRIORITY | STATUS | ASSET_TAG | ASSIGNED_TECH | TITLE | CREATED_AT")
+    for r in rows: 
+        print(
+            f"{r['ticket_id']} | {r['priority']} | {r['status']} | "
+            f"{r['asset_tag'] or '(none)'} | {r['assigned_tech_id'] or '(unassigned)'} | "
+            f"{r['title']} | {r['created_at']}"
+        )
+    
+def handle_assign_ticket():
+    tid_raw = input("Ticket ID: ").strip()
+    tech_id = input("Assign to Tech ID (e.g., T-0001): ").strip().upper()
+
+    if not tid_raw.isdigit():
+        print("Ticket ID must be a number.")
+        return
+
+    ticket_id = int(tid_raw)
+
+    # Make sure tech exists
+    tech = get_technician(tech_id)
+    if tech is None:
+        print(f"Technician {tech_id} not found.")
+        return
+    if int(tech["active"]) != 1:
+        print(f"Technician {tech_id} is not active.")
+        return
+
+    updated = assign_ticket(ticket_id, tech_id)
+    if updated == 0:
+        print("Ticket not found (or no change).")
+        return
+
+    # Fetch ticket details for alert text
+    ticket = get_ticket(ticket_id)
+    title = ticket["title"] if ticket else "(unknown title)"
+    priority = ticket["priority"] if ticket else "(unknown priority)"
+    asset_tag = ticket["asset_tag"] if ticket else None
+
+    print(f"✅ Ticket {ticket_id} assigned to {tech_id}.")
+
+    notify = input(f"Send alert to {tech['name']}? (y/n): ").strip().lower()
+    if notify == "y":
+        print("\n--- Technician Alert ---")
+        print(f"To: {tech['email']}")
+        print(f"Tech: {tech['name']} ({tech['tech_id']})")
+        print(f"Subject: New Ticket Assigned (#{ticket_id})")
+        print("")
+        print(f"Hi {tech['name']},")
+        print("")
+        print("A new ticket has been assigned to you:")
+        print(f"- Ticket ID: {ticket_id}")
+        print(f"- Priority: {priority}")
+        print(f"- Title: {title}")
+        print(f"- Asset: {asset_tag or 'N/A'}")
+        print("")
+        print("Please update the ticket status when you begin work.")
+        print("- AssetTrackr\n")
+
+def handle_update_ticket_status(): 
+    tid_raw = input("Ticket ID: ").strip()
+    if not tid_raw.isdigit():
+        print("Ticket ID must be a number.")
+        return
+
+    print("Choose status:")
+    print("1) Open")
+    print("2) Assigned")
+    print("3) In Progress")
+    print("4) Resolved")
+    print("5) Closed")
+    choice = input("Select: ").strip()
+
+    STATUS_MAP = {
+        "1": "open",
+        "2": "assigned",
+        "3": "in_progress",
+        "4": "resolved",
+        "5": "closed",
+    }
+    new_status = STATUS_MAP.get(choice)
+    if not new_status: 
+        print("Invalid choice.")
+        return
+    
+    try: 
+        updated = update_ticket_status(int(tid_raw), new_status)
+        if updated == 0: 
+            print("Ticket not found (or no change).")
+        else: 
+            print(f"✅ Ticket {tid_raw} updated to {pretty_status(new_status)}.")
+    except ValueError as e:
+        print(f"❌ {e}")
+
+def handle_view_security_events():
+    rows = list_security_events()
+
+    if not rows:
+        print("No security events found.")
+        return
+
+    print("\nSEVERITY | EVENT_TYPE | ACTOR | EMPLOYEE_ID | TICKET_ID | TIME")
+
+    for r in rows:
+        sev = r["severity"] if "severity" in r.keys() else "N/A"
+        tid = r["ticket_id"] if "ticket_id" in r.keys() else None
+
+        print(
+            f"{sev} | "
+            f"{r['event_type']} | "
+            f"{r['actor'] or 'system'} | "
+            f"{r['employee_id'] or 'N/A'} | "
+            f"{tid or 'N/A'} | "
+            f"{r['created_at']}"
+        )
+
+        if r["details"]:
+            print(f"  ↳ {r['details']}")
+
+def handle_tickets_menu():
+    while True:
+        print("\n=== Tickets Menu ===")
+        print("1) Create ticket")
+        print("2) List tickets")
+        print("3) Assign ticket to technician")
+        print("4) Update ticket status")
+        print("5) Add technician")
+        print("6) List technicians")
+        print("0) Back")
+
+        choice = input("Choose an option: ").strip()
+        if choice == "1":
+            handle_create_ticket()
+        elif choice == "2": 
+            handle_list_tickets()
+        elif choice == "3":
+            handle_assign_ticket()
+        elif choice == "4":
+            handle_update_ticket_status()
+        elif choice == "5":
+            handle_add_technician()
+        elif choice == "6":
+            handle_list_technicians()
+        elif choice == "0":
             return
         else:
             print("Invalid choice.")
@@ -339,6 +635,8 @@ def print_menu():
     print("5) Generate Report")
     print("6) Log Repair")
     print("7) Employees")
+    print("8) Tickets")
+    print("9) Security Events")
     print("0) Exit")
 
 
@@ -362,6 +660,10 @@ def main():
             handle_log_repair()
         elif choice == "7":
             handle_employees_menu()
+        elif choice == "8":
+            handle_tickets_menu()
+        elif choice == "9":
+            handle_view_security_events()
         elif choice == "0":
             print("Goodbye")
             break
