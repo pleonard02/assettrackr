@@ -56,9 +56,28 @@ def init_db() -> None:
             employee_id TEXT UNIQUE NOT NULL,
             name TEXT NOT NULL,
             department TEXT,
+            email TEXT,  -- <-- ADD THIS HERE
             employment_status TEXT NOT NULL DEFAULT 'active',
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
+    """)
+
+    # Migration for older DBs that were created before 'email' existed
+    try:
+        cur.execute("ALTER TABLE employees ADD COLUMN email TEXT;")
+    except sqlite3.OperationalError:
+        pass
+
+    # HR Private
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS hr_private(
+                employee_id TEXT PRIMARY KEY,
+                ssn_last4 TEXT,
+                home_address_enc TEXT,
+                salary_cents INTEGER,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (employee_id) REFERENCES employees(employee_id)
+            );    
     """)
 
     # Technicians (must come before tickets if tickets references technicians)
@@ -104,6 +123,37 @@ def init_db() -> None:
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             FOREIGN KEY (ticket_id) REFERENCES tickets(ticket_id)
         );
+    """)
+
+    try:
+        cur.execute("ALTER TABLE security_events ADD COLUMN prev_hash TEXT;")
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        cur.execute("ALTER TABLE security_events ADD COLUMN event_hash TEXT;")
+    except sqlite3.OperationalError:
+        pass
+
+    # USER_ROLES
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS user_roles(
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL, 
+            PRIMARY KEY (user_id, role)
+        );
+    """)
+
+    # AUDIT_LOG
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS audit_log(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        actor_user_id TEXT NOT NULL,
+        target TEXT,
+        success INTEGER NOT NULL,
+        reason TEXT
+        )
     """)
 
     conn.commit()

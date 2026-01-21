@@ -1,10 +1,14 @@
+from __future__ import annotations
+
 from .db import init_db
 from .assets import add_asset, list_assets, assign_asset, update_status, get_asset, get_assets_assigned_to_employee
 from .employees import add_employee, get_employee, set_employment_status, list_employees
 from .repairs import list_repairs_with_cost, add_repair
 from .tickets import create_ticket, list_tickets, assign_ticket, update_ticket_status, get_ticket, has_open_offboarding_ticket
 from .technicians import add_technician, list_technicians, get_technician
-from .audit import log_security_event, has_security_event, list_security_events
+from .audit import log_security_event, has_security_event, list_security_events, verify_security_event_chain
+from .notifier import send_email_safe, send_sms_stub, get_manager_sms_target, build_ticket_assigned_email, build_asset_status_email, build_offboarding_sms
+from assettrackr.seed import seed_demo_users
 
 def pretty_status(status: str) -> str:
     return status.replace("_", " ").title()
@@ -162,19 +166,35 @@ def handle_update_status():
 
     print(f"Status for {asset_tag} updated to {pretty_status(new_status)}.")
 
+    # Only notify if this asset is assigned and moved to a notify-worthy status
     if assigned_to and new_status in ("ready_for_pickup", "in_stock"):
         notify = input(
             f"Would you like to notify {assigned_to} that the asset status changed? (y/n): "
         ).strip().lower()
 
-        if notify == "y":
-            print(
-                f"Hi {assigned_to},\n\n"
-                f"{status_notification_line(new_status)}\n"
-                f"Device: {asset_tag} - {name}\n"
-                f"Location: {location or 'IT Department'}.\n\n"
-                f"- IT Support\n"
-            )
+        if notify != "y":
+            return
+
+        # Find employee email from assigned_employee_id
+        employee_email = None
+        employee_id = asset["assigned_employee_id"]
+
+        if employee_id:
+            emp = get_employee(employee_id)
+            if emp:
+                # sqlite Row: safe lookup
+                employee_email = emp["email"] if "email" in emp.keys() else None
+
+        subject, body = build_asset_status_email(
+            assigned_to=assigned_to,
+            asset_tag=asset_tag,
+            asset_name=name,
+            location=location,
+            status_line=status_notification_line(new_status),
+        )
+
+        send_email_safe(subject=subject, body=body, to_email=employee_email)
+
 
 def handle_log_repair():
     asset_tag = input("Enter asset tag: ").strip().upper()
@@ -314,9 +334,8 @@ def handle_generate_report():
 
     print(f"\nTotal Repair Cost: ${total_cost:.2f}")
 
-
 def handle_employees_menu():
-    while True:
+    while True: 
         print("\n=== Employee Menu ===")
         print("1) Add employee")
         print("2) List employees")
@@ -329,24 +348,26 @@ def handle_employees_menu():
             employee_id = input("Employee ID (e.g., E-012345): ").strip().upper()
             name = input("Name: ").strip()
             department = input("Department (optional): ").strip() or None
+            email = input("Email (optional): ").strip() or None
 
-            new_id = add_employee(employee_id, name, department)
+            new_id = add_employee(employee_id, name, department, email)
             if new_id == 0:
                 print(f"Employee {employee_id} already exists (ignored).")
             else:
                 print(f"Employee added: {employee_id} ({name})")
-
         elif echoice == "2":
             rows = list_employees()
-            if not rows:
+            if not rows: 
                 print("No employees found.")
                 continue
+            
+            print("EMPLOYEE_ID | NAME | EMAIL | DEPT | STATUS | CREATED_AT")
 
-            print("EMPLOYEE_ID | NAME | DEPT | STATUS | CREATED_AT")
             for r in rows:
+                email_val = r["email"] if "email" in r.keys() else None
                 print(
-                    f"{r['employee_id']} | {r['name']} | {r['department'] or '(none)'} | "
-                    f"{r['employment_status']} | {r['created_at']}"
+                    f"{r['employee_id']} | {r['name']} | {email_val or '(none)'} | "
+                    f"{r['department'] or '(none)'} | {r['employment_status']} | {r['created_at']}"
                 )
 
         elif echoice == "3":
@@ -373,14 +394,14 @@ def handle_employees_menu():
 
             print(f"Status updated for {employee_id} -> {new_status}.")
 
-            # Offboarding workflow (idempotent)
+            # ===============================
+            # OFFBOARDING WORKFLOW
+            # ===============================
             if new_status == "terminated":
                 EVENT_TYPE = "employee_terminated_asset_recovery_required"
 
-                already_ticketed = has_open_offboarding_ticket(employee_id)
-                already_logged = has_security_event(employee_id, EVENT_TYPE)
-
-                if already_ticketed or already_logged:
+                # Idempotency checks
+                if has_open_offboarding_ticket(employee_id) or has_security_event(employee_id, EVENT_TYPE):
                     print("⚠️ Offboarding already processed (ticket/log exists).")
                     continue
 
@@ -390,47 +411,67 @@ def handle_employees_menu():
                 print(f"Employee: {emp['name']} ({employee_id})")
 
                 if not assets:
-                    print("No assets assigned.")
                     asset_lines = "No assets assigned."
+                    print(asset_lines)
                 else:
                     print("Assets requiring retrieval:")
                     lines = []
-                for a in assets:
-                    serial = a["serial_number"] if "serial_number" in a.keys() else None
-
-                    line = (
-                        f"- {a['asset_tag']} | {a['name']} | "
-                        f"Serial: {serial or 'N/A'} | "
-                        f"Status: {pretty_status(a['status'])} | "
-                        f"Location: {a['location'] or 'Unknown'}"
-                    )
-                    print(line)
-                    lines.append(line)
-
+                    for a in assets:
+                        serial = a["serial_number"] if "serial_number" in a.keys() else "N/A"
+                        line = (
+                            f"- {a['asset_tag']} | {a['name']} | "
+                            f"Serial: {serial} | "
+                            f"Status: {pretty_status(a['status'])} | "
+                            f"Location: {a['location'] or 'Unknown'}"
+                        )
+                        print(line)
+                        lines.append(line)
                     asset_lines = "\n".join(lines)
 
                 print("\nAction required: recover all listed assets.\n")
 
+                # --- Ticket priority depends on assets ---
+                priority = "critical" if assets else "high"
+
                 ticket_title = f"Recover assets for terminated employee {emp['name']} ({employee_id})"
                 ticket_desc = "Auto-generated offboarding recovery task.\n\n" + asset_lines
 
-                ticket_id = create_ticket(ticket_title, ticket_desc, "high", None, "system")
+                ticket_id = create_ticket(
+                    ticket_title,
+                    ticket_desc,
+                    priority,
+                    None,
+                    "system"
+                )
+
                 print(f"✅ Auto-created ticket (ID: {ticket_id}) for asset recovery.")
 
                 severity = compute_offboarding_severity(assets)
 
+                if severity == "critical":
+                    sms_message = build_offboarding_sms(
+                        employee_name=emp["name"],
+                        employee_id=employee_id,
+                        ticket_id=ticket_id,
+                        asset_lines=asset_lines,
+                    )
+                    send_sms_stub(
+                        to_phone=get_manager_sms_target(),
+                        message=sms_message,
+                    )
+
                 log_security_event(
-                    event_type= EVENT_TYPE,
-                    actor = "system",
+                    event_type=EVENT_TYPE,
+                    actor="system",
                     employee_id=employee_id,
-                    severity= severity,
+                    severity=severity,
                     ticket_id=ticket_id,
                     details=f"{ticket_title}\nTicket ID: {ticket_id}\n{asset_lines}",
                 )
-
         elif echoice == "0":
             return
-        else:
+        
+        else: 
             print("Invalid choice.")
 
 def handle_add_technician():
@@ -496,7 +537,6 @@ def handle_assign_ticket():
 
     ticket_id = int(tid_raw)
 
-    # Make sure tech exists
     tech = get_technician(tech_id)
     if tech is None:
         print(f"Technician {tech_id} not found.")
@@ -510,7 +550,6 @@ def handle_assign_ticket():
         print("Ticket not found (or no change).")
         return
 
-    # Fetch ticket details for alert text
     ticket = get_ticket(ticket_id)
     title = ticket["title"] if ticket else "(unknown title)"
     priority = ticket["priority"] if ticket else "(unknown priority)"
@@ -520,21 +559,14 @@ def handle_assign_ticket():
 
     notify = input(f"Send alert to {tech['name']}? (y/n): ").strip().lower()
     if notify == "y":
-        print("\n--- Technician Alert ---")
-        print(f"To: {tech['email']}")
-        print(f"Tech: {tech['name']} ({tech['tech_id']})")
-        print(f"Subject: New Ticket Assigned (#{ticket_id})")
-        print("")
-        print(f"Hi {tech['name']},")
-        print("")
-        print("A new ticket has been assigned to you:")
-        print(f"- Ticket ID: {ticket_id}")
-        print(f"- Priority: {priority}")
-        print(f"- Title: {title}")
-        print(f"- Asset: {asset_tag or 'N/A'}")
-        print("")
-        print("Please update the ticket status when you begin work.")
-        print("- AssetTrackr\n")
+        subject, body = build_ticket_assigned_email(
+            tech_name=tech["name"],
+            ticket_id=ticket_id,
+            priority=priority,
+            title=title,
+            asset_tag=asset_tag,
+        )
+        send_email_safe(subject=subject, body=body, to_email=tech["email"])
 
 def handle_update_ticket_status(): 
     tid_raw = input("Ticket ID: ").strip()
@@ -637,6 +669,7 @@ def print_menu():
     print("7) Employees")
     print("8) Tickets")
     print("9) Security Events")
+    print("10) Verify Audit Log Integrity")
     print("0) Exit")
 
 
@@ -664,6 +697,9 @@ def main():
             handle_tickets_menu()
         elif choice == "9":
             handle_view_security_events()
+        elif choice == "10":
+            ok, msg = verify_security_event_chain()
+            print("✅" if ok else "❌", msg)
         elif choice == "0":
             print("Goodbye")
             break
